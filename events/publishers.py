@@ -94,7 +94,29 @@ def publish_classification_completed(classification: dict) -> bool:
 
 
 def publish_mpc_action_recommended(action: dict) -> bool:
-    return publish_event("mpc.action.recommended", action, key=action.get("cycle_id"))
+    result = publish_event("mpc.action.recommended", action, key=action.get("cycle_id"))
+    _push_to_stargate(action)
+    return result
+
+
+_STARGATE_URL = os.environ.get("GEOLUX_STARGATE_URL", "")
+_STARGATE_API_KEY = os.environ.get("GEOLUX_STARGATE_API_KEY", os.environ.get("GEOLUX_ADMIN_API_KEY", ""))
+
+
+def _push_to_stargate(action: dict):
+    """Forward MPC recommendation to StarGate for proof testing."""
+    if not _STARGATE_URL:
+        return
+    try:
+        import httpx
+        headers = {"Content-Type": "application/json"}
+        if _STARGATE_API_KEY:
+            headers["X-API-Key"] = _STARGATE_API_KEY
+        endpoint = f"{_STARGATE_URL.rstrip('/')}/integration/geolux-mpc-action"
+        httpx.post(endpoint, json=action, headers=headers, timeout=10)
+        logger.info("MPC action forwarded to StarGate: %s", action.get("recommended_action", {}).get("action_type"))
+    except Exception as e:
+        logger.warning("Failed to forward MPC action to StarGate: %s", e)
 
 
 def publish_routing_decision(decision: dict) -> bool:
