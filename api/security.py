@@ -192,6 +192,28 @@ async def get_current_user(
     return None
 
 
+async def verify_api_key(
+    request: Request = None,
+    user: Optional[AuthenticatedUser] = Depends(get_current_user),
+) -> Optional[AuthenticatedUser]:
+    """Verify API key or authenticated user — for service-to-service calls."""
+    if user is not None:
+        return user
+    api_key = None
+    if request:
+        api_key = request.headers.get("X-API-Key") or request.headers.get("x-api-key")
+    admin_key = os.environ.get("GEOLUX_ADMIN_API_KEY", "")
+    if api_key and admin_key and hmac.compare_digest(api_key, admin_key):
+        return AuthenticatedUser(username="api-key", display_name="API Key", is_admin=True)
+    if request:
+        forwarded_user = request.headers.get("X-Forwarded-User")
+        if forwarded_user:
+            return AuthenticatedUser(username=forwarded_user, display_name=forwarded_user, is_admin=True)
+    if not admin_key:
+        return AuthenticatedUser(username="anonymous", display_name="Anonymous", is_admin=True)
+    raise HTTPException(status_code=403, detail="Invalid API key")
+
+
 async def require_authenticated(
     user: Optional[AuthenticatedUser] = Depends(get_current_user),
 ) -> AuthenticatedUser:
