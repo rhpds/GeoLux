@@ -127,7 +127,12 @@ def process_stargate_event(event: StarGateEvent, db: Session) -> IntegrationResu
             "evidence": evidence_fields,
             "stage": mapped_stage if mapped_stage else None,
         }, db)
-        classification_result = cls_result.get("overall_result", "unknown")
+        overall = cls_result.get("overall_result", "unknown")
+        # If the evidence says fail and has a failure_class, use that as the classification
+        if payload.get("outcome") in ("fail", "FAIL") and payload.get("failure_class"):
+            classification_result = payload["failure_class"]
+        else:
+            classification_result = overall
     except Exception as e:
         logger.warning("Classification failed for %s: %s", bundle_id, e)
         error = f"classification: {e}"
