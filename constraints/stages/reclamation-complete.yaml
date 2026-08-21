@@ -1,7 +1,7 @@
 stage: reclamation-complete
 version: 3
 constraints:
-- constraint_id: rc-001
+- constraint_id: rcl-001
   constraint_name: Destroy outcome passed
   assertion_type: boolean
   assertion_definition:
@@ -13,7 +13,7 @@ constraints:
   remediation_class: retry_destroy
   geometric_stability_weight: 0.3
 
-- constraint_id: rc-002
+- constraint_id: rcl-002
   constraint_name: No destroy failure class
   assertion_type: pattern
   assertion_definition:
@@ -25,7 +25,7 @@ constraints:
   remediation_class: diagnose_destroy_failure
   geometric_stability_weight: 0.3
 
-- constraint_id: rc-003
+- constraint_id: rcl-003
   constraint_name: Not a tenant namespace teardown failure
   assertion_type: pattern
   assertion_definition:
@@ -37,7 +37,7 @@ constraints:
   remediation_class: force_namespace_delete
   geometric_stability_weight: 0.5
 
-- constraint_id: rc-004
+- constraint_id: rcl-004
   constraint_name: Not a CNV resource cleanup failure
   assertion_type: pattern
   assertion_definition:
@@ -49,7 +49,7 @@ constraints:
   remediation_class: force_vm_cleanup
   geometric_stability_weight: 0.5
 
-- constraint_id: rc-005
+- constraint_id: rcl-005
   constraint_name: Not a cluster teardown failure
   assertion_type: pattern
   assertion_definition:
@@ -61,7 +61,7 @@ constraints:
   remediation_class: escalate_cluster_teardown
   geometric_stability_weight: 0.5
 
-- constraint_id: rc-006
+- constraint_id: rcl-006
   constraint_name: Not a generic playbook failure
   assertion_type: pattern
   assertion_definition:

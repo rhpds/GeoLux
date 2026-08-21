@@ -64,7 +64,7 @@ class TestStargateEvaluationHandler:
 
         result = process_stargate_event(event, kafka_db)
         assert result.processed is True
-        assert result.classification_result in ("fail", "inconclusive", "pass")
+        assert result.classification_result == "cluster_overloaded"
 
     def test_processes_pass_event(self, kafka_db):
         from api.routers.integration import StarGateEvent, process_stargate_event
@@ -130,7 +130,7 @@ class TestStargateEvaluationHandler:
 
         result = process_stargate_event(event, kafka_db)
         assert result.processed is True
-        assert result.classification_result == "fail"
+        assert result.classification_result == "cluster_overloaded"
 
 
 class TestKafkaIntegrationEndpoint:

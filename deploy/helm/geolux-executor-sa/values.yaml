@@ -1,4 +1,7 @@
-namespace: geolux-executor
+namespace:
+  name: geolux-executor
+  create: false
+
 serviceAccount: geolux-executor
 
 executor:

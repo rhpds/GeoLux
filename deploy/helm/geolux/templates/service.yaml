@@ -1,16 +1,26 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-geolux
+  name: {{ include "geolux.fullname" . }}
   labels:
-    app: geolux
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "geolux.labels" . | nindent 4 }}
+  {{- if .Values.oauth.enabled }}
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: {{ include "geolux.oauthServingCertSecretName" . }}
+  {{- end }}
 spec:
   type: {{ .Values.service.type }}
   ports:
-    - port: {{ .Values.service.port }}
-      targetPort: 8091
+    - name: web
+      port: {{ .Values.service.port }}
+      targetPort: {{ ternary "proxy" "http" .Values.oauth.enabled }}
       protocol: TCP
+    {{- if .Values.monitoring.enabled }}
+    - name: metrics
+      port: 9090
+      targetPort: http
+      protocol: TCP
+    {{- end }}
   selector:
-    app: geolux
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "geolux.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: api

@@ -4,29 +4,47 @@ Spec deliverable #7. This document tracks capabilities that are specified but no
 
 ---
 
+## Distribution and ownership
+
+The public repository does not currently contain a LICENSE file. Repository
+owners must select and approve a license before treating public source access
+as permission to redistribute or build derivative deployments. The deployment
+hardening work does not make that legal decision on the owners' behalf.
+
+---
+
 ## Critical Path — Execution Layer
 
-GeoLux's intelligence layer is real: all four LLM engines (hypothesis, classification, MPC, Deepfield routing) make real LiteLLM calls with no faked outputs. But there is zero actual cluster read/write anywhere in the codebase (no kubernetes client, no oc/kubectl). GeoLux thinks for real and then stops at the point of acting.
+GeoLux contains an `oc` subprocess wrapper and action executor for
+namespace-scoped reads, scaling, pod deletion, rollout restart, state capture,
+and rollback. That source path is not enabled in the supported RHPDS
+production profile: the shipping image has no `oc` binary or executor
+kubeconfig, and production values force dry-run mode.
 
-**Caution:** Because the effectors return `success: True` without doing anything, no demo or metric should imply GeoLux executed a real cluster change. Frame as "recommends/plans" until the effectors are wired.
+**Caution:** Treat the RHPDS deployment as an advisory control plane. Do not
+claim that it executed a cluster change until a separate executor image,
+identity, integration test, and rollback drill have been approved for the
+target project.
 
 ### Action Effectors
 
-**Status:** Gate harness is real, effectors are stubbed.
+**Status:** Implemented in source, disabled and not production-validated.
 
-The gate harness in `engine/action_executor.py` is fully functional — mode/dry-run/confidence gates, audit trail, event publishing. But `_execute_action()` just logs and returns success without touching a cluster:
-
-- `scale_replicas` → `logger.info("Scaling to %d replicas")` then `return {"success": True}` — no K8s API call
-- `execute_remediation` → same pattern, logs and returns success
-- `no_action` → returns success (correct behavior)
-
-This is the #1 gap to close. The entire governance pipeline is real; the last inch isn't wired. See `docs/k8s-effector-spec.md` for the implementation plan.
+The gate harness in `engine/action_executor.py` applies mode, dry-run, and
+confidence gates before calling `engine/k8s_client.py`. The remaining work is
+deployment engineering and validation: package a compatible `oc` client,
+mount projected namespace-scoped credentials, remove unsafe force-bypass use
+from non-test paths, exercise failure modes, and prove rollback against an
+isolated OpenShift project.
 
 ### Before/After State Capture
 
-**Status:** Echoes input, does not read cluster state.
+**Status:** Reads cluster state when a valid executor kubeconfig is present;
+otherwise records an explicit parameter-only fallback.
 
-`_capture_state()` returns the input parameters with a timestamp instead of reading real cluster state. The audit trail and any rollback story are currently hollow — they record what was asked, not what changed. Needs real cluster reads (pod counts, resource usage, health status) to be meaningful.
+The production gap is validation, not source wiring. State capture and apply
+must be tested against the exact OpenShift resources and RBAC delivered for an
+executor before the rollback result can be treated as an operational guarantee.
 
 ### Go Kubernetes Operator
 
@@ -170,8 +188,13 @@ All hardcoded `.infra.demo.redhat.com` URLs removed from source code, docs, and 
 
 ### Remaining Security Items
 
-- **SSL verification disabled in catalog_miner.py** — `ssl.CERT_NONE` when fetching Launchpad catalog. Vulnerable to MITM on internal network. Fix when internal CA chain is available.
-- **API key scope** — `is_admin` returns `True` for any valid API key regardless of origin. Future work: scoped keys with per-endpoint permissions.
+- **Optional SSL verification bypass** — `GEOLUX_SSL_VERIFY=false` disables
+  certificate verification for catalog mining. Production must leave the
+  default enabled and install the internal CA chain instead.
+- **Authorization granularity** — scoped API keys carry roles, but most
+  authenticated read/write endpoints still share a broad authenticated-user
+  boundary. Continue applying admin dependencies to configuration and
+  execution-sensitive mutations.
 - **Shared PostgreSQL** — GeoLux `glx_*` tables still coexist with StarGate tables in the same database instance. Credentials are now separate, but a non-superuser DB role per service would further contain blast radius.
 
 ---

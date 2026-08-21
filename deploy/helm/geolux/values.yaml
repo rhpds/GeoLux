@@ -1,23 +1,50 @@
 replicaCount: 1
+revisionHistoryLimit: 3
+terminationGracePeriodSeconds: 30
 
 image:
   repository: quay.io/rhpds/geolux
-  tag: latest
+  tag: "0.1.0"
+  digest: ""
   pullPolicy: IfNotPresent
+
+deployment:
+  docsEnabled: false
+  runMigrationsOnStartup: false
+  backgroundWorkersEnabled: false
+  allowSchemaFallback: false
+
+worker:
+  enabled: false
+  replicaCount: 1
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 200m
+      memory: 512Mi
 
 service:
   type: ClusterIP
   port: 8091
 
-mode: live
+mode: synthetic
 
-database:
-  url: ""
+execution:
+  dryRun: true
+  namespace: ""
+  kubeconfig: ""
+
+secrets:
+  existingSecret: geolux-secrets # pragma: allowlist secret
 
 llm:
   url: ""
-  apiKey: ""
   model: granite-3-2-8b-instruct
+
+stargate:
+  url: ""
 
 stability:
   threshold: 0.7
@@ -34,17 +61,33 @@ deepfield:
 
 kafka:
   brokers: ""
+  securityProtocol: PLAINTEXT
+  saslMechanism: PLAIN
+  sslCaLocation: ""
+  tlsSecretName: ""
+  clientId: geolux
 
 auth:
-  adminApiKey: ""
+  ssoEnabled: false
+  ssoIssuerUrl: ""
+  ssoClientId: geolux
+  adminRoles: geolux-admin,platform-admin
 
 cors:
   origins: "http://localhost:3000"
 
 oauth:
   enabled: false
-  image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:latest
-  cookieSecretName: geolux-oauth-cookie  # pragma: allowlist secret
+  image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.18
+  cookieSecretName: geolux-oauth-cookie # pragma: allowlist secret
+  servingCertSecretName: ""
+  resources:
+    limits:
+      cpu: 100m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
 
 route:
   enabled: false
@@ -58,6 +101,19 @@ resources:
     cpu: 200m
     memory: 512Mi
 
+migration:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
 autoscaling:
   enabled: false
   minReplicas: 1
@@ -65,6 +121,7 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
 
 podDisruptionBudget:
+  enabled: true
   minAvailable: 1
 
 serviceAccount:
@@ -73,5 +130,17 @@ serviceAccount:
 
 networkPolicy:
   enabled: true
+  allowSameNamespace: false
+  ingressNamespaceSelector:
+    matchLabels:
+      network.openshift.io/policy-group: ingress
+
+monitoring:
+  enabled: false
+  interval: 30s
+  additionalLabels: {}
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: openshift-user-workload-monitoring
 
 affinity: {}

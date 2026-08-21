@@ -69,6 +69,7 @@ class TestConstraintLoader:
             "route-ready", "vm-runtime-ready", "run-created",
             "provision-complete", "storage-clone-ready", "smoke-test-ready",
             "showroom-healthy", "model-endpoint-ready",
+            "reclamation-complete",
         }
         assert stages == expected_stages
 

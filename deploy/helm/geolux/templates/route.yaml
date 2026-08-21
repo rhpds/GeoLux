@@ -2,19 +2,20 @@
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
-  name: {{ .Release.Name }}-geolux
+  name: {{ include "geolux.fullname" . }}
   labels:
-    app: geolux
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "geolux.labels" . | nindent 4 }}
+  annotations:
+    haproxy.router.openshift.io/timeout: 60s
 spec:
-  host: {{ required "route.host is required" .Values.route.host }}
+  host: {{ required "route.host is required when route.enabled=true" .Values.route.host }}
   to:
     kind: Service
-    name: {{ .Release.Name }}-geolux
+    name: {{ include "geolux.fullname" . }}
     weight: 100
   port:
-    targetPort: 8091
+    targetPort: web
   tls:
-    termination: edge
+    termination: {{ ternary "reencrypt" "edge" .Values.oauth.enabled }}
     insecureEdgeTerminationPolicy: Redirect
 {{- end }}

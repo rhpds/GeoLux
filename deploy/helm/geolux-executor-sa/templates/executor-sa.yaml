@@ -1,22 +1,16 @@
+{{- if .Values.namespace.create }}
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: {{ .Values.namespace }}
+  name: {{ .Values.namespace.name }}
 ---
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ .Values.serviceAccount }}
-  namespace: {{ .Values.namespace }}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ .Values.serviceAccount }}-token
-  namespace: {{ .Values.namespace }}
-  annotations:
-    kubernetes.io/service-account.name: {{ .Values.serviceAccount }}
-type: kubernetes.io/service-account-token
+  namespace: {{ .Values.namespace.name }}
+automountServiceAccountToken: true
 {{- if .Values.executor.enabled }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -31,9 +25,6 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "deployments/scale"]
     verbs: ["get", "list", "patch", "update"]
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    verbs: ["create"]
   - apiGroups: [""]
     resources: ["services", "configmaps", "events"]
     verbs: ["get", "list"]
@@ -50,5 +41,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.serviceAccount }}
-    namespace: {{ .Values.namespace }}
+    namespace: {{ .Values.namespace.name }}
 {{- end }}

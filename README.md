@@ -1,164 +1,141 @@
 # GeoLux -- Governed Agentic Inference Platform
 
-Extension of the Stargate platform for Red Hat Intel AI Platform. GeoLux adds geometric stability analysis, hypothesis-driven reasoning, constraint classification, model predictive control, and Deepfield routing to govern agentic inference workloads.
+GeoLux is a full-stack control plane for geometric stability analysis,
+hypothesis-driven reasoning, constraint classification, model predictive
+control, and Deepfield routing. It ships a FastAPI service and React frontend
+for deployment on Red Hat OpenShift in the Red Hat Demo Platform (RHPDS).
 
-**Live deployment:** (set via `GEOLUX_DASHBOARD_URL`)
+## Production posture
 
----
+The RHPDS deployment is production-oriented, not a workshop quickstart:
 
-## Architecture overview
+- OpenShift OAuth protects the public Route.
+- API authentication fails closed; scoped API keys support service calls.
+- PostgreSQL migrations run as a bounded Helm hook, never concurrently in API
+  replicas.
+- Scheduled jobs and Kafka consumers run in a single dedicated worker
+  Deployment.
+- API replicas use startup, liveness, and dependency-aware readiness probes,
+  an HPA, a disruption budget, restricted ingress, and rolling updates.
+- Secrets are pre-created by the operator or an external secret manager and
+  are not stored in Helm values or release state.
+- Production installation requires an image digest and uses an atomic Helm
+  upgrade with rollback history.
+- Runtime effectors remain dry-run by default. Enable them only after their
+  namespace-scoped identity and rollback behavior have been validated on the
+  target project.
 
-GeoLux is a full-stack application with a Python/FastAPI backend and a React/TypeScript frontend, backed by PostgreSQL (shared with Stargate; all tables prefixed `glx_`).
+The complete install, validation, upgrade, rollback, and recovery procedure is
+in [docs/rhpds-production-deployment.md](docs/rhpds-production-deployment.md).
 
-The backend is organized around 11 engine modules that implement the core inference governance logic: `hypothesis`, `classification`, `mpc`, `deepfield`, `nanoobs`, `launchpad`, `replay`, `action_executor`, `objectives`, `retention`, and a `stability` wrapper. Eight FastAPI routers expose these engines as REST endpoints.
+## Architecture
 
-The frontend provides 8 pages: Overview, Hypotheses, Classification, MPC, Hardware, Launchpad, Stability, and Admin.
+The backend is organized around hypothesis generation, classification, MPC,
+Deepfield routing, stability measurement, launchpad intelligence, replay,
+objectives, retention, and event processing. PostgreSQL persists records in
+glx-prefixed tables; optional Kafka consumers process external evaluation
+events. The bundled React/TypeScript frontend is served by the API image.
 
-For a detailed component diagram and data-flow description, see [ARCHITECTURE.md](ARCHITECTURE.md).
+In production, horizontally scaled API pods only serve HTTP. One worker pod
+runs Kafka consumers and scheduled maintenance so scaling the API does not
+duplicate singleton work.
 
----
+See [ARCHITECTURE.md](ARCHITECTURE.md) for component and data-flow details.
 
-## Quick start
+## RHPDS production deployment
 
-```bash
-# Install Python and Node dependencies
-make install
+The chart deliberately refuses to render the production overlay until the
+operator supplies a Route host and either an image tag or digest. A real
+deployment should always use the digest:
 
-# Start API + frontend + PostgreSQL (podman-compose)
-make dev
+    helm upgrade --install geolux deploy/helm/geolux \
+      --namespace geolux-prod \
+      --atomic --cleanup-on-fail --wait --timeout 10m --history-max 10 \
+      -f deploy/helm/geolux/values-prod.yaml \
+      --set-string image.repository=quay.io/rhpds/geolux \
+      --set-string image.digest=sha256:<digest> \
+      --set-string oauth.image=registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:<digest> \
+      --set-string route.host=geolux.<apps-domain> \
+      --set-string secrets.existingSecret=geolux-secrets
 
-# Run the full test suite (380 checks)
-make test
-```
+Do not use that command before completing the prerequisites and secret setup
+in the production runbook.
 
-Prerequisites: Python 3.11+, Node 20+, podman-compose (or Docker Compose).
+The Tekton pipeline at deploy/tekton/pipelines/geolux-ci.yaml tests, audits,
+builds, captures the resulting image digest, and deploys that digest with the
+same production values. The namespace and referenced secrets must already
+exist.
 
----
+## Developer environment
+
+Prerequisites: Python 3.11 or 3.12, Node 20+, and Podman Compose or Docker Compose.
+
+    make install
+    make dev
+    make test
+
+Local defaults are synthetic and dry-run. Copy .env.example to .env when you
+need to override local settings.
 
 ## Project structure
 
-```
-api/            FastAPI application, routers, security, metrics
-engine/         11 inference engine modules (hypothesis, MPC, deepfield, etc.)
-frontend/       React 19 / TypeScript / Vite / Tailwind v4 SPA
-db/             SQLAlchemy models and database utilities
-alembic/        Database migration scripts
-deploy/         Helm chart (10 templates) and Tekton CI/CD pipelines
-tests/          pytest unit/integration/property tests and BDD scenarios
-scenarios/      Synthetic client scenario definitions
-contracts/      Consumer-driven contract tests
-constraints/    Constraint definitions for classification engine
-rubrics/        Scoring rubrics for hypothesis validation
-runbooks/       Operational runbooks
-docs/           Supplementary documentation (SBE spec)
-prompts/        Prompt templates for agentic inference
-events/         Event schema definitions
-```
+    api/            FastAPI application, routers, security, health, metrics
+    engine/         Inference, stability, control, routing, and effector modules
+    frontend/       React 19 / TypeScript / Vite / Tailwind SPA
+    db/             SQLAlchemy models, repository, and migrations
+    alembic/        Database migration scripts
+    events/         Kafka schemas, publishers, and consumers
+    constraints/    Versioned classification constraints
+    scenarios/      Synthetic and replay scenario definitions
+    deploy/         OpenShift Helm charts and Tekton pipeline
+    tests/          Unit, contract, integration, property, BDD, and frontend tests
+    docs/           Architecture, operations, and deployment documentation
 
----
+## API operations
 
-## API endpoints
+All business endpoints require OIDC, a scoped API key, an admin key, or a
+trusted OpenShift OAuth proxy identity. The operational endpoints are:
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/health` | Health check and readiness probe |
-| GET | `/mode` | Current operating mode |
-| PUT | `/mode` | Switch operating mode |
-| GET | `/metrics` | Prometheus-format metrics |
-| POST | `/hypotheses/generate` | Generate new hypotheses |
-| GET | `/hypotheses/queue` | List queued hypotheses |
-| GET | `/hypotheses/{id}` | Retrieve a hypothesis |
-| POST | `/hypotheses/{id}/validate` | Validate a hypothesis |
-| POST | `/classify` | Classify constraints |
-| GET | `/classify/constraints` | List constraint definitions |
-| GET | `/classify/classifications/{id}` | Retrieve a classification |
-| POST | `/mpc/plan` | Generate an MPC control plan |
-| GET | `/mpc/cycles` | List MPC cycles |
-| GET | `/mpc/cycles/{id}` | Retrieve a specific cycle |
-| POST | `/deepfield/route` | Route a request via Deepfield |
-| GET | `/deepfield/tiers` | List routing tiers |
-| GET | `/deepfield/routing-history` | Query routing history |
-| GET | `/launchpad/intelligence` | Launchpad intelligence summary |
-| GET | `/launchpad/demand` | Current demand metrics |
-| GET | `/launchpad/cost` | Cost analysis |
-| GET | `/launchpad/utilization` | Resource utilization |
-| GET | `/stability/scores` | Geometric stability scores |
-| GET | `/stability/thresholds` | Current stability thresholds |
-| PUT | `/stability/thresholds` | Update stability thresholds |
-| GET | `/scenarios/list` | List available scenarios |
-| POST | `/scenarios/run` | Execute a scenario |
-| POST | `/scenarios/replay/start` | Start scenario replay |
-| POST | `/scenarios/replay/pause` | Pause scenario replay |
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | /livez | Process liveness; never checks external dependencies |
+| GET | /readyz | Authentication configuration and PostgreSQL readiness |
+| GET | /health | Compatibility status response |
+| GET | /metrics | Prometheus metrics |
+| GET | /mode | Current mode |
+| PUT | /mode | Admin-only mode change |
 
-Interactive docs available at `/docs` (Swagger UI) and `/redoc` (ReDoc).
+The main domain endpoints are exposed under /stability, /hypotheses, /classify,
+/mpc, /deepfield, /launchpad, /scenarios, /integration, and /governance.
 
----
+Swagger UI, ReDoc, and OpenAPI output are available in local development.
+They are disabled by the production values.
 
-## Configuration
+## Verification
 
-Copy the example environment file and edit as needed:
+    make lint
+    make test
+    make helm-template-dev
 
-```bash
-cp .env.example .env
-```
+    helm lint deploy/helm/geolux
+    helm lint deploy/helm/geolux \
+      -f deploy/helm/geolux/values-prod.yaml \
+      --set route.host=geolux.apps.example.test \
+      --set oauth.image=registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+      --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-See [.env.example](.env.example) for all available variables including database connection, CORS origins, rate-limit settings, and engine tuning parameters.
+CI separately runs Python dependency auditing, npm auditing, the frontend
+production build, the combined container build, a high/critical image scan,
+and SBOM generation.
 
----
+## Documentation
 
-## Deployment
-
-GeoLux deploys to OpenShift via Helm. The chart includes 10 templates (deployment, service, route, configmap, secrets, HPA, PDB, network policy, service account, migration job).
-
-```bash
-# Render templates for dev
-make helm-template-dev
-
-# Render templates for prod
-make helm-template-prod
-```
-
-CI/CD is handled by Tekton pipelines in `deploy/tekton/`.
-
-For local development, `make dev` uses `podman-compose.yaml` to start the API, frontend dev server, and PostgreSQL.
-
-See the [deploy/](deploy/) directory for full chart and pipeline definitions.
-
----
-
-## Testing
-
-```bash
-make test              # Run all 380 checks
-make test-unit         # pytest unit tests
-make test-integration  # pytest integration tests
-make test-property     # pytest property-based tests
-make test-contract     # Consumer-driven contract tests
-make test-bdd          # BDD scenario tests (41 scenarios)
-make test-frontend     # Vitest frontend tests (3 suites)
-```
-
-**Breakdown:** 336 pytest + 41 BDD + 3 Vitest = 380 total checks, 0 failures.
-
-Additional quality gates: `make lint` and `make typecheck`.
-
----
-
-## Documentation index
-
-| Document | Description |
-|----------|-------------|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Component diagram, data flow, module interactions |
-| [SECURITY.md](SECURITY.md) | Threat model, authentication, header hardening, rate limiting |
-| [PERSISTENCE.md](PERSISTENCE.md) | Database schema, migration strategy, `glx_` table reference |
-| [INTEGRATION_MAP.md](INTEGRATION_MAP.md) | Stargate integration points and shared-database contract |
-| [KNOWN_GAPS.md](KNOWN_GAPS.md) | Current limitations and planned improvements |
-| [docs/SBE.md](docs/SBE.md) | Specification by Example -- BDD scenario catalog |
-
----
-
-## Theoretical foundations
-
-**Computational Irreducibility.** GeoLux treats agentic inference outputs as computationally irreducible processes -- their behavior cannot be predicted without executing the full computation. This motivates the hypothesis-validate-replay loop rather than static policy enforcement.
-
-**Geometric State Theory.** System stability is modeled as a geometric manifold where each engine's state vector occupies a position in a multi-dimensional space. The stability module continuously computes manifold curvature to detect drift before constraint violations occur, enabling preemptive MPC corrections.
+| Document | Purpose |
+| --- | --- |
+| [docs/rhpds-production-deployment.md](docs/rhpds-production-deployment.md) | RHPDS production install, operations, and rollback |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Component and data-flow architecture |
+| [SECURITY.md](SECURITY.md) | Security architecture and test guide |
+| [PERSISTENCE.md](PERSISTENCE.md) | Schema and migration strategy |
+| [INTEGRATION_MAP.md](INTEGRATION_MAP.md) | External integration contracts |
+| [KNOWN_GAPS.md](KNOWN_GAPS.md) | Current limitations |
+| [docs/SBE.md](docs/SBE.md) | Behavior scenario catalog |

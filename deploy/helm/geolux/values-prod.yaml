@@ -3,7 +3,38 @@ replicaCount: 2
 
 image:
   repository: quay.io/rhpds/geolux
-  pullPolicy: Always
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+deployment:
+  docsEnabled: false
+  runMigrationsOnStartup: false
+  backgroundWorkersEnabled: false
+  allowSchemaFallback: false
+
+worker:
+  enabled: true
+  replicaCount: 1
+
+kafka:
+  securityProtocol: SASL_SSL
+
+execution:
+  # Production starts advisory-only. Enable effectors only after a scoped
+  # executor identity and rollback drill have been validated in the project.
+  dryRun: true
+
+secrets:
+  existingSecret: geolux-secrets # pragma: allowlist secret
+
+cors:
+  origins: ""
+
+oauth:
+  enabled: true
+  image: ""
+  cookieSecretName: geolux-oauth-cookie # pragma: allowlist secret
 
 resources:
   limits:
@@ -21,7 +52,7 @@ autoscaling:
 
 route:
   enabled: true
-  host: geolux.apps.example.com
+  host: ""
 
 affinity:
   podAntiAffinity:
@@ -29,8 +60,7 @@ affinity:
       - weight: 100
         podAffinityTerm:
           labelSelector:
-            matchExpressions:
-              - key: app
-                operator: In
-                values: ["geolux"]
+            matchLabels:
+              app.kubernetes.io/name: geolux
+              app.kubernetes.io/component: api
           topologyKey: kubernetes.io/hostname

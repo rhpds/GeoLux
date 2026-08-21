@@ -1,13 +1,17 @@
-.PHONY: install test dev build migrate lint clean
+.PHONY: install test audit dev build migrate lint clean
 
 install:
-	pip3 install -e ".[dev,api]"
-	cd frontend && npm install
+	pip3 install -e ".[all]"
+	cd frontend && npm ci --ignore-scripts
 
 test:
 	python3 -m pytest tests/ -q
 	python3 -m behave tests/bdd/features/
 	cd frontend && npm test
+
+audit:
+	python3 -m pip_audit -r requirements-prod.lock
+	cd frontend && npm audit --audit-level=high
 
 test-unit:
 	python3 -m pytest tests/unit/ -v
@@ -66,4 +70,11 @@ helm-template-dev:
 	helm template geolux deploy/helm/geolux/ -f deploy/helm/geolux/values-dev.yaml
 
 helm-template-prod:
-	helm template geolux deploy/helm/geolux/ -f deploy/helm/geolux/values-prod.yaml
+	@test -n "$(ROUTE_HOST)" || (echo "ROUTE_HOST is required" && exit 1)
+	@test -n "$(IMAGE_DIGEST)" || (echo "IMAGE_DIGEST is required" && exit 1)
+	@test -n "$(OAUTH_IMAGE)" || (echo "OAUTH_IMAGE is required" && exit 1)
+	helm template geolux deploy/helm/geolux/ \
+		-f deploy/helm/geolux/values-prod.yaml \
+		--set-string route.host="$(ROUTE_HOST)" \
+		--set-string image.digest="$(IMAGE_DIGEST)" \
+		--set-string oauth.image="$(OAUTH_IMAGE)"

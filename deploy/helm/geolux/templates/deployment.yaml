@@ -1,130 +1,157 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ .Release.Name }}-geolux
+  name: {{ include "geolux.fullname" . }}
   labels:
-    app: geolux
-    app.kubernetes.io/name: geolux
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "geolux.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  progressDeadlineSeconds: 600
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
-      app: geolux
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- include "geolux.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
   template:
     metadata:
       labels:
-        app: geolux
-        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- include "geolux.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
-      serviceAccountName: {{ .Values.serviceAccount.name }}
+      serviceAccountName: {{ include "geolux.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.oauth.enabled }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: geolux
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: {{ include "geolux.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
-            - containerPort: 8091
+            - name: http
+              containerPort: 8091
               protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "geolux.fullname" . }}-config
+            - secretRef:
+                name: {{ include "geolux.secretName" . }}
+          {{- if .Values.kafka.tlsSecretName }}
+          volumeMounts:
+            - name: kafka-tls
+              mountPath: /var/run/secrets/kafka
+              readOnly: true
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-          env:
-            - name: GEOLUX_MODE
-              valueFrom:
-                configMapKeyRef:
-                  name: {{ .Release.Name }}-config
-                  key: GEOLUX_MODE
-            - name: GEOLUX_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-secrets
-                  key: database-url
-            - name: GEOLUX_LITELLM_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: {{ .Release.Name }}-config
-                  key: GEOLUX_LITELLM_URL
-            - name: GEOLUX_LITELLM_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-secrets
-                  key: litellm-api-key
-            - name: GEOLUX_LLM_MODEL
-              valueFrom:
-                configMapKeyRef:
-                  name: {{ .Release.Name }}-config
-                  key: GEOLUX_LLM_MODEL
-            - name: GEOLUX_STABILITY_THRESHOLD
-              valueFrom:
-                configMapKeyRef:
-                  name: {{ .Release.Name }}-config
-                  key: GEOLUX_STABILITY_THRESHOLD
-            - name: GEOLUX_KAFKA_BROKERS
-              valueFrom:
-                configMapKeyRef:
-                  name: {{ .Release.Name }}-config
-                  key: GEOLUX_KAFKA_BROKERS
-            - name: GEOLUX_ADMIN_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-secrets
-                  key: admin-api-key
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            failureThreshold: 30
+            periodSeconds: 5
+            timeoutSeconds: 3
           livenessProbe:
             httpGet:
-              path: /health
-              port: 8091
-            initialDelaySeconds: 15
+              path: /livez
+              port: http
             periodSeconds: 30
             timeoutSeconds: 5
+            failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /health
-              port: 8091
-            initialDelaySeconds: 5
+              path: /readyz
+              port: http
             periodSeconds: 10
             timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
         {{- if .Values.oauth.enabled }}
         - name: oauth-proxy
-          image: {{ .Values.oauth.image | default "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:latest" }}
+          image: {{ required "oauth.image is required when oauth.enabled=true" .Values.oauth.image | quote }}
+          imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 8080
-              name: proxy
+            - name: proxy
+              containerPort: 8443
+              protocol: TCP
           args:
-            - --https-address=
-            - --http-address=:8080
-            - --upstream=http://localhost:8091
+            - --https-address=:8443
+            - --http-address=
+            - --upstream=http://127.0.0.1:8091
+            - --tls-cert=/var/run/secrets/tls/tls.crt
+            - --tls-key=/var/run/secrets/tls/tls.key
             - --cookie-secret-file=/var/run/secrets/oauth/cookie-secret
             - --cookie-name=_geolux_oauth
+            - --cookie-secure=true
+            - --email-domain=*
             - --provider=openshift
-            - --openshift-service-account={{ .Values.serviceAccount.name }}
+            - --openshift-service-account={{ include "geolux.serviceAccountName" . }}
             - --pass-user-headers=true
           volumeMounts:
             - name: oauth-cookie
               mountPath: /var/run/secrets/oauth
               readOnly: true
+            - name: oauth-serving-cert
+              mountPath: /var/run/secrets/tls
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /oauth/healthz
+              port: proxy
+              scheme: HTTPS
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /oauth/healthz
+              port: proxy
+              scheme: HTTPS
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
           resources:
-            requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              cpu: 100m
-              memory: 128Mi
+            {{- toYaml .Values.oauth.resources | nindent 12 }}
         {{- end }}
-      {{- if .Values.oauth.enabled }}
+      {{- if or .Values.oauth.enabled .Values.kafka.tlsSecretName }}
       volumes:
+        {{- if .Values.oauth.enabled }}
         - name: oauth-cookie
           secret:
-            secretName: {{ .Values.oauth.cookieSecretName | default "geolux-oauth-cookie" }}
+            secretName: {{ .Values.oauth.cookieSecretName }}
+        - name: oauth-serving-cert
+          secret:
+            secretName: {{ include "geolux.oauthServingCertSecretName" . }}
+        {{- end }}
+        {{- if .Values.kafka.tlsSecretName }}
+        - name: kafka-tls
+          secret:
+            secretName: {{ .Values.kafka.tlsSecretName }}
+        {{- end }}
       {{- end }}
       {{- with .Values.affinity }}
       affinity:

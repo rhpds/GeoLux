@@ -71,12 +71,13 @@ class KafkaConsumerManager:
         """Consume messages from a single topic and dispatch to handlers."""
         try:
             from confluent_kafka import Consumer, KafkaError
+            from events.kafka_config import build_kafka_config
 
             consumer = Consumer({
-                "bootstrap.servers": _KAFKA_BROKERS,
+                **build_kafka_config(),
                 "group.id": self.group_id,
                 "auto.offset.reset": "latest",
-                "enable.auto.commit": True,
+                "enable.auto.commit": False,
                 "session.timeout.ms": 30000,
             })
             consumer.subscribe([topic])
@@ -94,13 +95,18 @@ class KafkaConsumerManager:
 
                 try:
                     value = json.loads(msg.value().decode("utf-8"))
+                    handled = True
                     for handler in handlers:
                         try:
                             handler(value)
                         except Exception as e:
+                            handled = False
                             logger.warning("Handler error on %s: %s", topic, e)
+                    if handled:
+                        consumer.commit(message=msg, asynchronous=False)
                 except json.JSONDecodeError as e:
                     logger.warning("Invalid JSON on %s: %s", topic, e)
+                    consumer.commit(message=msg, asynchronous=False)
 
         except ImportError:
             logger.warning("confluent-kafka not installed — consumer for %s not started", topic)

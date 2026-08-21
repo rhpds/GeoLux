@@ -1,4 +1,4 @@
-apiVersion: tekton.dev/v1beta1
+apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: geolux-ci
@@ -8,16 +8,30 @@ spec:
       type: string
     - name: git-revision
       type: string
-      default: main
+      description: Full commit SHA to build and record in the image tag.
     - name: image-registry
       type: string
       default: quay.io/rhpds
+    - name: node-base-image
+      type: string
+      description: Full Node builder image reference pinned by digest.
+    - name: python-base-image
+      type: string
+      description: Full UBI Python runtime image reference pinned by digest.
     - name: helm-release
       type: string
       default: geolux
     - name: helm-namespace
       type: string
       default: geolux
+    - name: route-host
+      type: string
+    - name: oauth-proxy-image
+      type: string
+      description: Full OAuth proxy image reference pinned by digest.
+    - name: secrets-name
+      type: string
+      default: geolux-secrets
 
   workspaces:
     - name: shared-workspace
@@ -43,25 +57,61 @@ spec:
           - name: source
         steps:
           - name: backend-tests
-            image: registry.access.redhat.com/ubi9/python-311:latest
+            image: registry.access.redhat.com/ubi9/python-312-minimal@sha256:0682a7aa239c28eaad5187914699612daaa3b1fa63abddaee7ba46f5b76c3361
             workingDir: $(workspaces.source.path)
             script: |
-              pip install -e ".[dev,api]" --quiet
+              set -eu
+              python -m pip install --upgrade pip setuptools wheel --quiet
+              python -m pip install ".[all]" pip-audit --quiet
+              python -m ruff check .
+              python -m pip_audit -r requirements-prod.lock
               python -m pytest tests/ -q --tb=short
-              python -m behave tests/bdd/features/
+              python -m behave tests/bdd/features/ --format progress
           - name: frontend-tests
-            image: node:22-alpine
+            image: node@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32
             workingDir: $(workspaces.source.path)/frontend
             script: |
+              set -eu
               npm ci --ignore-scripts
+              npm audit --audit-level=high
               npm test
-              npx tsc --noEmit
+              npm run typecheck
+              npm run build
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    - name: validate-chart
+      runAfter: [fetch-source]
+      taskSpec:
+        params:
+          - name: route-host
+          - name: oauth-proxy-image
+        workspaces:
+          - name: source
+        steps:
+          - name: helm-lint
+            image: alpine/helm@sha256:82c0ce1b4196539946ed01bdfd9345cf74ca999b95d3074ce3f2f5ea45c96e80
+            workingDir: $(workspaces.source.path)
+            script: |
+              set -eu
+              helm lint deploy/helm/geolux
+              helm lint deploy/helm/geolux \
+                -f deploy/helm/geolux/values-prod.yaml \
+                --set route.host=$(params.route-host) \
+                --set oauth.image=$(params.oauth-proxy-image) \
+                --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      params:
+        - name: route-host
+          value: $(params.route-host)
+        - name: oauth-proxy-image
+          value: $(params.oauth-proxy-image)
       workspaces:
         - name: source
           workspace: shared-workspace
 
     - name: build-api
-      runAfter: [run-tests]
+      runAfter: [run-tests, validate-chart]
       taskRef:
         name: buildah
         kind: ClusterTask
@@ -70,6 +120,11 @@ spec:
           value: $(params.image-registry)/geolux:$(params.git-revision)
         - name: DOCKERFILE
           value: Containerfile
+        - name: BUILD_EXTRA_ARGS
+          value: >-
+            --build-arg=NODE_IMAGE=$(params.node-base-image)
+            --build-arg=PYTHON_IMAGE=$(params.python-base-image)
+            --build-arg=VCS_REF=$(params.git-revision)
       workspaces:
         - name: source
           workspace: shared-workspace
@@ -80,26 +135,48 @@ spec:
         params:
           - name: release
           - name: namespace
-          - name: image-tag
+          - name: route-host
+          - name: secrets-name
+          - name: image-repository
+          - name: image-digest
+          - name: oauth-proxy-image
         workspaces:
           - name: source
         steps:
           - name: deploy
-            image: alpine/helm:3.14
+            image: alpine/helm@sha256:82c0ce1b4196539946ed01bdfd9345cf74ca999b95d3074ce3f2f5ea45c96e80
             workingDir: $(workspaces.source.path)
             script: |
-              helm upgrade --install $(params.release) \
-                deploy/helm/geolux/ \
+              set -eu
+              test -n "$(params.image-digest)"
+              helm upgrade --install $(params.release) deploy/helm/geolux/ \
                 --namespace $(params.namespace) \
-                --set image.tag=$(params.image-tag) \
-                --wait --timeout 5m
+                --atomic \
+                --cleanup-on-fail \
+                --wait \
+                --timeout 10m \
+                --history-max 10 \
+                -f deploy/helm/geolux/values-prod.yaml \
+                --set image.repository=$(params.image-repository) \
+                --set image.digest=$(params.image-digest) \
+                --set oauth.image=$(params.oauth-proxy-image) \
+                --set route.host=$(params.route-host) \
+                --set secrets.existingSecret=$(params.secrets-name)
       params:
         - name: release
           value: $(params.helm-release)
         - name: namespace
           value: $(params.helm-namespace)
-        - name: image-tag
-          value: $(params.git-revision)
+        - name: route-host
+          value: $(params.route-host)
+        - name: secrets-name
+          value: $(params.secrets-name)
+        - name: image-repository
+          value: $(params.image-registry)/geolux
+        - name: image-digest
+          value: $(tasks.build-api.results.IMAGE_DIGEST)
+        - name: oauth-proxy-image
+          value: $(params.oauth-proxy-image)
       workspaces:
         - name: source
           workspace: shared-workspace

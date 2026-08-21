@@ -6,10 +6,12 @@ model predictive control, and Deepfield routing.
 
 import logging
 import os
+import re
 import time as _time
 import uuid
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from slowapi import _rate_limit_exceeded_handler
@@ -17,24 +19,45 @@ from slowapi.errors import RateLimitExceeded
 
 import threading
 
-from db.database import init_db
 from api.routers._shared import limiter, GEOLUX_MODE, _shutdown_event
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    return os.environ.get(name, str(default)).lower() == "true"
+
+
+_docs_enabled = _env_flag("GEOLUX_DOCS_ENABLED", True)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    on_startup()
+    try:
+        yield
+    finally:
+        on_shutdown()
 
 app = FastAPI(
     title="GeoLux",
     description="Governed agentic inference platform — geometric stability, hypothesis generation, constraint classification, MPC, and Deepfield routing",
     version="0.1.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
+    lifespan=lifespan,
 )
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-_cors_origins = os.environ.get(
-    "GEOLUX_CORS_ORIGINS", "http://localhost:3000,http://localhost:8090"
-).split(",")
+_cors_origins = [
+    origin.strip()
+    for origin in os.environ.get(
+        "GEOLUX_CORS_ORIGINS", "http://localhost:3000,http://localhost:8090"
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -46,7 +69,12 @@ app.add_middleware(
 
 @app.middleware("http")
 async def request_middleware(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4())[:8])
+    supplied_request_id = request.headers.get("X-Request-ID", "")
+    request_id = (
+        supplied_request_id
+        if re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", supplied_request_id)
+        else str(uuid.uuid4())
+    )
     request.state.request_id = request_id
     start = _time.time()
     response = await call_next(request)
@@ -62,9 +90,15 @@ async def request_middleware(request: Request, call_next):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-GeoLux-Mode"] = GEOLUX_MODE
     path = request.url.path
-    if path not in ("/health", "/docs", "/redoc", "/openapi.json", "/metrics"):
+    if path not in ("/health", "/livez", "/readyz", "/docs", "/redoc", "/openapi.json", "/metrics"):
         logging.getLogger("geolux.http").info(
-            f"{request.method} {path} → {response.status_code} ({duration_ms}ms) [{request_id}] mode={GEOLUX_MODE}"
+            "%s %s -> %s (%sms) [%s] mode=%s",
+            request.method,
+            path,
+            response.status_code,
+            duration_ms,
+            request_id,
+            GEOLUX_MODE,
         )
         from api.metrics import http_requests_total, http_request_duration
         http_requests_total.labels(method=request.method, path=path, status=response.status_code).inc()
@@ -178,8 +212,8 @@ def _launchpad_refresh_loop():
     while not _shutdown_event.is_set():
         try:
             sg_base = os.environ.get("GEOLUX_STARGATE_API_URL", "")
-            admin_key = os.environ.get("GEOLUX_ADMIN_API_KEY", "")
-            headers = {"X-API-Key": admin_key} if admin_key else {}
+            stargate_api_key = os.environ.get("GEOLUX_STARGATE_API_KEY", "")
+            headers = {"X-API-Key": stargate_api_key} if stargate_api_key else {}
 
             labs_data = {}
             for ep in ["/dashboard/overview"]:
@@ -207,6 +241,7 @@ def _launchpad_refresh_loop():
 
 
 _kafka_consumer_manager = None
+_background_threads: list[threading.Thread] = []
 
 
 def _start_kafka_consumers():
@@ -225,6 +260,7 @@ def _start_kafka_consumers():
 
         def _handle_stargate_evaluation(message: dict):
             """Process Stargate evaluation events through GeoLux pipeline."""
+            db = None
             try:
                 payload = message.get("payload", message)
                 from api.routers.integration import StarGateEvent, process_stargate_event
@@ -238,10 +274,13 @@ def _start_kafka_consumers():
                     payload=payload if isinstance(payload, dict) else {"raw": payload},
                 )
                 result = process_stargate_event(event, db)
-                db.close()
                 lgr.info("Kafka event processed: %s → %s", event.event_type, result.classification_result)
             except Exception as e:
                 lgr.warning("Stargate evaluation handler error: %s", e)
+                raise
+            finally:
+                if db is not None:
+                    db.close()
 
         _kafka_consumer_manager.register_handler("stargate-evaluations", _handle_stargate_evaluation)
 
@@ -270,27 +309,54 @@ def _start_kafka_consumers():
         lgr.warning("Kafka consumer startup failed: %s", e)
 
 
-@app.on_event("startup")
-def on_startup():
-    logger = logging.getLogger("geolux")
-    init_db()
-    import scenarios.healthy_baseline
-    import scenarios.node_failure
-    import scenarios.instability_event
-    threading.Thread(target=_view_refresh_loop, daemon=True).start()
-    threading.Thread(target=_retention_loop, daemon=True).start()
-    threading.Thread(target=_launchpad_refresh_loop, daemon=True).start()
-    threading.Thread(target=_backfill_loop, daemon=True).start()
-    threading.Thread(target=_catalog_mining_loop, daemon=True).start()
+def start_background_services() -> None:
+    """Start the singleton event consumers and scheduled maintenance loops."""
+    _shutdown_event.clear()
+    if _background_threads:
+        return
+    for target in (
+        _view_refresh_loop,
+        _retention_loop,
+        _launchpad_refresh_loop,
+        _backfill_loop,
+        _catalog_mining_loop,
+    ):
+        thread = threading.Thread(target=target, daemon=True, name=f"geolux-{target.__name__}")
+        thread.start()
+        _background_threads.append(thread)
     _start_kafka_consumers()
-    logger.info(f"GeoLux started — mode={GEOLUX_MODE}")
 
 
-@app.on_event("shutdown")
-def on_shutdown():
+def stop_background_services() -> None:
+    """Signal background services to stop and release Kafka resources."""
+    global _kafka_consumer_manager
     _shutdown_event.set()
     if _kafka_consumer_manager:
         _kafka_consumer_manager.stop()
+        _kafka_consumer_manager = None
+    from events.publishers import flush
+
+    flush()
+    _background_threads.clear()
+
+
+def on_startup():
+    logger = logging.getLogger("geolux")
+    if _env_flag("GEOLUX_RUN_MIGRATIONS_ON_STARTUP", True):
+        from db.database import init_db
+
+        init_db()
+    import scenarios.healthy_baseline
+    import scenarios.node_failure
+    import scenarios.instability_event
+    if _env_flag("GEOLUX_BACKGROUND_WORKERS_ENABLED", True):
+        start_background_services()
+    logger.info("GeoLux started - mode=%s", GEOLUX_MODE)
+
+
+def on_shutdown():
+    if _env_flag("GEOLUX_BACKGROUND_WORKERS_ENABLED", True):
+        stop_background_services()
     logging.getLogger("geolux").info("Shutting down GeoLux")
 
 
@@ -332,9 +398,31 @@ if _frontend_dist.exists():
 
     app.mount("/assets", StaticFiles(directory=str(_frontend_dist / "assets")), name="assets")
 
+    _reserved_api_roots = {
+        "classify",
+        "deepfield",
+        "docs",
+        "governance",
+        "health",
+        "hypotheses",
+        "integration",
+        "launchpad",
+        "livez",
+        "metrics",
+        "mode",
+        "mpc",
+        "openapi.json",
+        "readyz",
+        "redoc",
+        "scenarios",
+        "stability",
+    }
+
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):
+        if full_path.split("/", 1)[0] in _reserved_api_roots:
+            raise HTTPException(status_code=404, detail="Not found")
         file_path = (_frontend_dist / full_path).resolve()
-        if file_path.is_file() and str(file_path).startswith(str(_frontend_dist.resolve())):
+        if file_path.is_relative_to(_frontend_dist.resolve()) and file_path.is_file():
             return FileResponse(file_path)
         return FileResponse(_frontend_dist / "index.html")

@@ -21,7 +21,7 @@ def step_low_variance_logprobs(context):
 
 @given("an LLM call with high logprob variance")
 def step_high_variance_logprobs(context):
-    context.logprobs = [[-0.01, -0.5, -1.0, -3.0, -8.0]] * 10
+    context.logprobs = [[-4.0, -5.0, -6.0, -7.0, -8.0]] * 10
 
 
 @given("an LLM call with no logprobs")

@@ -22,22 +22,25 @@ Primary authentication uses Red Hat SSO via OIDC. The implementation lives in `a
   - `GEOLUX_SSO_ISSUER_URL` -- Keycloak realm URL
   - `GEOLUX_SSO_CLIENT_ID` -- defaults to `geolux`
   - `GEOLUX_SSO_REALM` -- defaults to `redhat-external`
-- **Library**: Uses `PyJWT` for decoding; falls back gracefully if not installed
+- **Library**: Uses `PyJWT` for decoding; authentication fails closed if OIDC validation is unavailable
 
 ### 1.2 API Key Authentication
 
 Fallback authentication for service-to-service calls.
 
 - **Header**: `X-API-Key`
-- **Comparison**: Constant-time comparison via `hmac.compare_digest()` against `GEOLUX_ADMIN_API_KEY` (falls back to `STARGATE_ADMIN_API_KEY`)
-- **Privilege**: API key users are automatically granted all admin roles (`geolux-admin`, `platform-admin`)
+- **Comparison**: Constant-time comparison via `hmac.compare_digest()`
+- **Scoped keys**: `GEOLUX_API_KEYS` is a JSON object mapping each key to an explicit role list
+- **Break-glass key**: `GEOLUX_ADMIN_API_KEY` receives the configured admin roles; there is no cross-service fallback
 - **Scope**: Designed for automated pipelines and internal service communication, not human users
 
 ### 1.3 OAuth Proxy Header Trust
 
 For OpenShift deployments behind an OAuth proxy (oauth-proxy sidecar).
 
-- **Guard**: Only active when `GEOLUX_TRUST_PROXY_AUTH=true`
+- **Guard**: Only active when `GEOLUX_TRUST_PROXY_AUTH=true` and the request
+  comes from a host in `GEOLUX_TRUSTED_PROXY_HOSTS` (loopback-only in the
+  production chart)
 - **Headers consumed**:
   - `X-Forwarded-User` -- mapped to `user_id`
   - `X-Forwarded-Email` -- mapped to `email`
@@ -63,15 +66,20 @@ Two FastAPI dependencies enforce access levels:
 
 ### 2.1 Role-Based Access Control
 
-Roles are extracted from OIDC `realm_access.roles` claims, proxy `X-Forwarded-Groups` header, or implicitly granted via API key.
+Roles are extracted from OIDC `realm_access.roles` claims, proxy
+`X-Forwarded-Groups` headers, or the role list associated with a scoped API
+key.
 
 - **Admin roles**: Configurable via `GEOLUX_ADMIN_ROLES`, defaults to `geolux-admin,platform-admin`
-- **Admin check**: `AuthenticatedUser.is_admin` returns `True` if any role matches `ADMIN_ROLES` or if `auth_method == "api_key"`
+- **Admin check**: `AuthenticatedUser.is_admin` returns `True` only when a resolved role matches `ADMIN_ROLES`
 - **Endpoint protection**: Admin-only endpoints use `require_admin_user` dependency; general endpoints use `require_authenticated`
 
 ### 2.2 Mode Switching
 
-GeoLux operates in three modes: `live`, `synthetic`, `replay`. Mode is set via `GEOLUX_MODE` environment variable at startup. The replay endpoint (`/scenarios/replay/start`) enforces `GEOLUX_MODE=replay` before accepting requests, returning HTTP 409 otherwise. Mode switching requires redeployment -- there is no runtime mode-change API.
+GeoLux operates in three modes: `live`, `synthetic`, and `replay`. The
+initial mode is set via `GEOLUX_MODE`. `PUT /mode` can change it at runtime
+and requires an admin role. The replay endpoint enforces replay mode before
+accepting requests.
 
 ---
 
@@ -126,7 +134,9 @@ The classification engine (`engine/classification.py`) evaluates `pattern` asser
 ### 4.2 Internal Communication
 
 - **Database**: Connection via `GEOLUX_DATABASE_URL` (PostgreSQL). TLS to PostgreSQL depends on connection string parameters (`sslmode=require` recommended in production)
-- **Kafka**: Connection via `GEOLUX_KAFKA_BROKERS`. TLS depends on broker configuration
+- **Kafka**: Production uses `SASL_SSL`, validates the broker certificate
+  against the system or mounted CA bundle, and reads SASL credentials from the
+  external Secret
 - **LLM (LiteLLM)**: Connection via `GEOLUX_LITELLM_URL`. Should use HTTPS in production
 - **Gaudi/Xeon6 endpoints**: `GEOLUX_GAUDI_URL` and `GEOLUX_XEON6_URL` for hardware substrate availability checks
 
@@ -152,7 +162,10 @@ Every HTTP response includes the following headers, applied in `api/app.py` requ
 
 ## 6. Rate Limiting
 
-Rate limiting uses `slowapi` with per-IP key extraction (`get_remote_address`).
+Rate limiting uses `slowapi`. Trusted proxy users, API keys, and bearer tokens
+receive separate SHA-256-derived buckets; unauthenticated traffic falls back to
+the remote address. Raw credentials and user identifiers are not stored as
+limiter keys.
 
 - **Global limiter**: Instantiated in `api/routers/_shared.py`, attached to the FastAPI app state
 - **Exceeded handler**: `RateLimitExceeded` exceptions return HTTP 429
@@ -214,22 +227,24 @@ Configured in `api/app.py` via `CORSMiddleware`:
 
 All secrets are loaded from environment variables, never hardcoded:
 
-| Secret | Variable | Fallback |
+| Secret | Variable | Required |
 |--------|----------|----------|
-| Database URL | `GEOLUX_DATABASE_URL` | `STARGATE_DATABASE_URL` |
-| LiteLLM API key | `GEOLUX_LITELLM_API_KEY` | `STARGATE_LITELLM_API_KEY` |
-| Admin API key | `GEOLUX_ADMIN_API_KEY` | `STARGATE_ADMIN_API_KEY` |
-| SSO issuer URL | `GEOLUX_SSO_ISSUER_URL` | -- |
-| SSO client ID | `GEOLUX_SSO_CLIENT_ID` | defaults to `geolux` |
+| Database URL | `GEOLUX_DATABASE_URL` | yes |
+| LiteLLM API key | `GEOLUX_LITELLM_API_KEY` | when the gateway requires it |
+| Scoped service keys | `GEOLUX_API_KEYS` | optional |
+| Break-glass admin key | `GEOLUX_ADMIN_API_KEY` | optional |
+| Outbound integration key | `GEOLUX_STARGATE_API_KEY` | when integrated |
+| Kafka SASL username | `GEOLUX_KAFKA_SASL_USERNAME` | when Kafka uses SASL |
+| Kafka SASL password | `GEOLUX_KAFKA_SASL_PASSWORD` | when Kafka uses SASL |
 
 ### 10.2 Kubernetes Secrets
 
-In deployment, sensitive values are injected via Kubernetes `Secret` objects:
+Production uses an operator-created or externally reconciled Secret. The Helm
+chart references it by `secrets.existingSecret` and does not place secret
+values in Helm release state. Its keys use the exact `GEOLUX_*` environment
+variable names. The OAuth proxy cookie is held in a separate Secret.
 
-- `{release}-secrets/database-url` -- PostgreSQL connection string
-- `{release}-secrets/litellm-api-key` -- LLM gateway API key
-
-Non-sensitive configuration uses `ConfigMap` objects (`{release}-config`).
+Non-sensitive configuration uses the release ConfigMap.
 
 ### 10.3 .env.example
 
@@ -245,7 +260,7 @@ The `.env.example` file contains placeholder values only; secret fields (`GEOLUX
 |--------|-------------|------|
 | Missing API key | All protected endpoints | Send requests without `Authorization` header or `X-API-Key`; verify 401 |
 | Invalid API key | All protected endpoints | Send `X-API-Key: invalid-key-value`; verify 401 and constant-time rejection |
-| Forged proxy headers | All protected endpoints | Set `X-Forwarded-User: admin` and `X-Forwarded-Groups: geolux-admin` without going through the OAuth proxy; verify these are ignored when `GEOLUX_TRUST_PROXY_AUTH=false` |
+| Forged proxy headers | All protected endpoints | Set `X-Forwarded-User: admin` and `X-Forwarded-Groups: geolux-admin` from a non-proxy address; verify these are ignored even when proxy auth is enabled |
 | Expired JWT | All protected endpoints | Present a valid-structure JWT with `exp` in the past; verify rejection |
 | JWT with wrong audience | All protected endpoints | Present a JWT with `aud` set to a different client ID; verify rejection |
 | JWT with wrong issuer | All protected endpoints | Present a JWT with `iss` set to an attacker-controlled URL; verify rejection |
@@ -336,9 +351,12 @@ The `.env.example` file contains placeholder values only; secret fields (`GEOLUX
 
 ### Pre-Deployment
 
-- [ ] Verify `GEOLUX_SSO_ENABLED=true` in production
-- [ ] Verify `GEOLUX_TRUST_PROXY_AUTH=false` unless behind verified OAuth proxy
-- [ ] Verify `GEOLUX_ADMIN_API_KEY` is set to a strong random value
+- [ ] Verify OpenShift OAuth proxy or OIDC is configured; unauthenticated readiness must fail
+- [ ] Verify `GEOLUX_TRUST_PROXY_AUTH=true` only when the Service and NetworkPolicy force traffic through the OAuth sidecar
+- [ ] Verify scoped service keys have only required roles; keep the admin key optional and break-glass
+- [ ] Verify the release uses an image digest and contains no `latest` tag
+- [ ] Verify the production rendering contains no Helm-managed Secret
+- [ ] Verify `GEOLUX_DRY_RUN=true`
 - [ ] Verify `GEOLUX_CORS_ORIGINS` contains only production origins
 - [ ] Verify database connections use `sslmode=require` or stronger
 - [ ] Verify Kafka connections use TLS
@@ -346,6 +364,7 @@ The `.env.example` file contains placeholder values only; secret fields (`GEOLUX
 - [ ] Verify `/docs` and `/redoc` are disabled or access-controlled
 - [ ] Verify container runs as non-root (UID 1001)
 - [ ] Verify network policy is enabled in Helm values
+- [ ] Verify `/livez` and `/readyz` have distinct behavior
 - [ ] Run `test_security.py` unit tests -- all must pass
 
 ### Ongoing

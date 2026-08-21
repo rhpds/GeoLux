@@ -67,4 +67,6 @@ def init_db():
             alembic_cfg.set_main_option("sqlalchemy.url", DATABASE_URL)
         command.upgrade(alembic_cfg, "head")
     except Exception:
+        if os.environ.get("GEOLUX_ALLOW_SCHEMA_FALLBACK", "false").lower() != "true":
+            raise
         Base.metadata.create_all(bind=get_engine())
