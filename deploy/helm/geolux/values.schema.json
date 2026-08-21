@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "image",
+    "mode",
+    "secrets",
+    "oauth",
+    "route",
+    "worker",
+    "execution"
+  ],
+  "properties": {
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["live", "synthetic", "replay"]
+    },
+    "image": {
+      "type": "object",
+      "required": ["repository", "pullPolicy"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[a-fA-F0-9]{64}$"
+            },
+            "tag": {
+              "type": "string",
+              "maxLength": 0
+            }
+          }
+        },
+        {
+          "properties": {
+            "digest": {
+              "type": "string",
+              "maxLength": 0
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "worker": {
+      "type": "object",
+      "required": ["enabled", "replicaCount"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicaCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1
+        }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "required": ["dryRun"],
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "required": ["existingSecret"],
+      "properties": {
+        "existingSecret": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "oauth": {
+      "type": "object",
+      "required": ["enabled", "image", "cookieSecretName", "servingCertSecretName"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string"
+        },
+        "cookieSecretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "servingCertSecretName": {
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "image": {
+            "pattern": "@sha256:[a-fA-F0-9]{64}$"
+          }
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "required": ["enabled", "host"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "host": {
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "live"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "image": {
+            "properties": {
+              "digest": {
+                "pattern": "^sha256:[a-fA-F0-9]{64}$"
+              },
+              "tag": {
+                "maxLength": 0
+              }
+            }
+          },
+          "execution": {
+            "properties": {
+              "dryRun": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

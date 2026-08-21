@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from starlette.requests import Request
 
 from api.security import (
     sanitize_string,
@@ -11,6 +12,7 @@ from api.security import (
     compute_audit_hash,
     verify_audit_chain,
     AuthenticatedUser,
+    verify_api_key,
 )
 
 
@@ -151,6 +153,71 @@ class TestAuthenticatedUser:
     def test_platform_admin_role(self):
         user = AuthenticatedUser("u3", roles=["platform-admin"], auth_method="proxy")
         assert user.is_admin is True
+
+
+@pytest.mark.asyncio
+async def test_verify_api_key_fails_closed_without_identity():
+    with pytest.raises(Exception) as exc_info:
+        await verify_api_key(user=None)
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_verify_api_key_returns_authenticated_identity():
+    user = AuthenticatedUser("service", roles=["viewer"], auth_method="api_key")
+    assert await verify_api_key(user=user) is user
+
+
+def _request(headers: dict[str, str], client_host: str = "10.0.0.10") -> Request:
+    return Request({
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [(key.lower().encode(), value.encode()) for key, value in headers.items()],
+        "client": (client_host, 1234),
+    })
+
+
+def test_rate_limit_key_hashes_api_key():
+    from api.routers._shared import _rate_limit_key
+
+    key = _rate_limit_key(_request({"X-API-Key": "sensitive-value"}))
+    assert key.startswith("credential:")
+    assert "sensitive-value" not in key
+
+
+def test_rate_limit_key_uses_trusted_proxy_identity(monkeypatch):
+    import api.routers._shared as shared
+
+    monkeypatch.setattr(shared, "TRUST_PROXY_AUTH", True)
+    key = shared._rate_limit_key(_request({"X-Forwarded-User": "alice"}, "127.0.0.1"))
+    assert key.startswith("proxy:")
+    assert "alice" not in key
+
+
+def test_rate_limit_key_ignores_proxy_identity_from_untrusted_host(monkeypatch):
+    import api.routers._shared as shared
+
+    monkeypatch.setattr(shared, "TRUST_PROXY_AUTH", True)
+    key = shared._rate_limit_key(_request({"X-Forwarded-User": "alice"}))
+    assert key == "10.0.0.10"
+
+
+@pytest.mark.asyncio
+async def test_proxy_identity_requires_trusted_host(monkeypatch):
+    import api.security as security
+
+    monkeypatch.setattr(security, "TRUST_PROXY_AUTH", True)
+    monkeypatch.setattr(security, "TRUSTED_PROXY_HOSTS", {"127.0.0.1"})
+    untrusted = await security.get_current_user(
+        _request({"X-Forwarded-User": "alice"}), credentials=None
+    )
+    trusted = await security.get_current_user(
+        _request({"X-Forwarded-User": "alice"}, "127.0.0.1"), credentials=None
+    )
+    assert untrusted is None
+    assert trusted is not None
+    assert trusted.user_id == "alice"
 
 
 class TestSecurityHeaders:

@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install backend and audit tooling
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install ".[all]" pip-audit
+      - name: Lint
+        run: python -m ruff check .
+      - name: Audit production dependency lock
+        run: python -m pip_audit -r requirements-prod.lock
+      - name: Run pytest suite
+        run: python -m pytest tests/ -q --tb=short
+      - name: Run behavior suite
+        run: python -m behave tests/bdd/features/ --format progress
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.21.4
+      - name: Lint default chart
+        run: helm lint deploy/helm/geolux
+      - name: Lint and render RHPDS production values
+        run: |
+          helm lint deploy/helm/geolux \
+            -f deploy/helm/geolux/values-prod.yaml \
+            --set route.host=geolux.apps.example.test \
+            --set oauth.image=registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+            --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          helm template geolux deploy/helm/geolux \
+            --namespace geolux-prod \
+            -f deploy/helm/geolux/values-prod.yaml \
+            --set route.host=geolux.apps.example.test \
+            --set oauth.image=registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+            --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+            > /tmp/geolux-production.yaml
+          grep -q 'targetPort: proxy' /tmp/geolux-production.yaml
+          grep -q 'path: /readyz' /tmp/geolux-production.yaml
+          grep -q 'path: /oauth/healthz' /tmp/geolux-production.yaml
+          grep -q 'termination: reencrypt' /tmp/geolux-production.yaml
+          grep -q 'kind: NetworkPolicy' /tmp/geolux-production.yaml
+          if grep -q '^kind: Secret$' /tmp/geolux-production.yaml; then
+            echo 'Production rendering must not contain managed Secret resources' >&2
+            exit 1
+          fi
+      - name: Validate Kubernetes resources
+        run: |
+          curl --fail --location --silent --show-error \
+            --output /tmp/kubeconform.tar.gz \
+            https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo '9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  /tmp/kubeconform.tar.gz' \
+            | sha256sum --check
+          tar -xzf /tmp/kubeconform.tar.gz -C /tmp kubeconform
+          /tmp/kubeconform -strict -summary -ignore-missing-schemas /tmp/geolux-production.yaml
+
+  container:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend, helm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: Containerfile
+          push: false
+          load: true
+          tags: geolux:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: geolux:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: geolux:ci
+          artifact-name: geolux-spdx.json

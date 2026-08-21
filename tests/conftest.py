@@ -56,6 +56,9 @@ def _override_get_db():
 
 import os as _os
 _os.environ.setdefault("GEOLUX_ADMIN_API_KEY", "test-admin-key")
+_os.environ.setdefault("GEOLUX_BACKGROUND_WORKERS_ENABLED", "false")
+_os.environ.setdefault("GEOLUX_RUN_MIGRATIONS_ON_STARTUP", "false")
+_os.environ.setdefault("GEOLUX_DOCS_ENABLED", "true")
 
 
 @pytest.fixture
@@ -65,6 +68,15 @@ def admin_headers():
 
 @pytest.fixture
 def client():
+    from api.app import app
+    app.dependency_overrides[get_db] = _override_get_db
+    with TestClient(app, headers={"X-API-Key": "test-admin-key"}) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def unauthenticated_client():
     from api.app import app
     app.dependency_overrides[get_db] = _override_get_db
     with TestClient(app) as c:

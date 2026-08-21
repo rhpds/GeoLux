@@ -1,37 +1,47 @@
+{{- if .Values.migration.enabled }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-migrate
+  name: {{ include "geolux.fullname" . }}-migrate
   labels:
-    app: geolux
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "geolux.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migration
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-1"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.migration.ttlSecondsAfterFinished }}
   template:
     metadata:
       labels:
-        app: geolux-migrate
+        {{- include "geolux.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migration
     spec:
-      serviceAccountName: default
+      serviceAccountName: {{ include "geolux.serviceAccountName" . }}
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: migrate
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: {{ include "geolux.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["python3", "-m", "alembic", "upgrade", "head"]
           env:
             - name: GEOLUX_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-secrets
-                  key: database-url
+                  name: {{ include "geolux.secretName" . }}
+                  key: GEOLUX_DATABASE_URL
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-  backoffLimit: 3
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+{{- end }}

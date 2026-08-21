@@ -27,10 +27,11 @@ def _get_producer():
         return None
     try:
         from confluent_kafka import Producer
+        from events.kafka_config import build_kafka_config
         _producer = Producer({
-            "bootstrap.servers": _KAFKA_BROKERS,
-            "acks": "1",
-            "retries": 2,
+            **build_kafka_config(),
+            "acks": "all",
+            "enable.idempotence": True,
             "request.timeout.ms": 5000,
         })
         logger.info("Kafka producer initialized → %s", _KAFKA_BROKERS)
@@ -99,8 +100,8 @@ def publish_mpc_action_recommended(action: dict) -> bool:
     return result
 
 
-_STARGATE_URL = os.environ.get("GEOLUX_STARGATE_URL", "")
-_STARGATE_API_KEY = os.environ.get("GEOLUX_STARGATE_API_KEY", os.environ.get("GEOLUX_ADMIN_API_KEY", ""))
+_STARGATE_URL = os.environ.get("GEOLUX_STARGATE_API_URL", os.environ.get("GEOLUX_STARGATE_URL", ""))
+_STARGATE_API_KEY = os.environ.get("GEOLUX_STARGATE_API_KEY", "")
 
 
 def _push_to_stargate(action: dict):

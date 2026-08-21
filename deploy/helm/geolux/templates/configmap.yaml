@@ -1,20 +1,38 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Release.Name }}-config
+  name: {{ include "geolux.fullname" . }}-config
   labels:
-    app: geolux
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "geolux.labels" . | nindent 4 }}
 data:
   GEOLUX_MODE: {{ .Values.mode | quote }}
   GEOLUX_LITELLM_URL: {{ .Values.llm.url | quote }}
   GEOLUX_LLM_MODEL: {{ .Values.llm.model | quote }}
+  GEOLUX_STARGATE_API_URL: {{ .Values.stargate.url | quote }}
+  GEOLUX_STARGATE_URL: {{ .Values.stargate.url | quote }}
   GEOLUX_STABILITY_THRESHOLD: {{ .Values.stability.threshold | quote }}
   GEOLUX_STABILITY_METHOD: {{ .Values.stability.method | quote }}
   GEOLUX_MPC_HORIZON: {{ .Values.mpc.horizon | quote }}
   GEOLUX_MPC_MAX_HORIZON: {{ .Values.mpc.maxHorizon | quote }}
   GEOLUX_MPC_MIN_HISTORY_WEEKS: {{ .Values.mpc.minHistoryWeeks | quote }}
   GEOLUX_KAFKA_BROKERS: {{ .Values.kafka.brokers | quote }}
+  GEOLUX_KAFKA_SECURITY_PROTOCOL: {{ .Values.kafka.securityProtocol | quote }}
+  GEOLUX_KAFKA_SASL_MECHANISM: {{ .Values.kafka.saslMechanism | quote }}
+  GEOLUX_KAFKA_SSL_CA_LOCATION: {{ .Values.kafka.sslCaLocation | quote }}
+  GEOLUX_KAFKA_CLIENT_ID: {{ .Values.kafka.clientId | quote }}
   GEOLUX_CORS_ORIGINS: {{ .Values.cors.origins | quote }}
   GEOLUX_GAUDI_URL: {{ .Values.deepfield.gaudiUrl | quote }}
   GEOLUX_XEON6_URL: {{ .Values.deepfield.xeon6Url | quote }}
+  GEOLUX_DRY_RUN: {{ .Values.execution.dryRun | quote }}
+  GEOLUX_EXECUTOR_NAMESPACE: {{ .Values.execution.namespace | quote }}
+  GEOLUX_EXECUTOR_KUBECONFIG: {{ .Values.execution.kubeconfig | quote }}
+  GEOLUX_SSO_ENABLED: {{ .Values.auth.ssoEnabled | quote }}
+  GEOLUX_SSO_ISSUER_URL: {{ .Values.auth.ssoIssuerUrl | quote }}
+  GEOLUX_SSO_CLIENT_ID: {{ .Values.auth.ssoClientId | quote }}
+  GEOLUX_ADMIN_ROLES: {{ .Values.auth.adminRoles | quote }}
+  GEOLUX_TRUST_PROXY_AUTH: {{ .Values.oauth.enabled | quote }}
+  GEOLUX_TRUSTED_PROXY_HOSTS: "127.0.0.1,::1"
+  GEOLUX_DOCS_ENABLED: {{ .Values.deployment.docsEnabled | quote }}
+  GEOLUX_RUN_MIGRATIONS_ON_STARTUP: {{ .Values.deployment.runMigrationsOnStartup | quote }}
+  GEOLUX_BACKGROUND_WORKERS_ENABLED: {{ .Values.deployment.backgroundWorkersEnabled | quote }}
+  GEOLUX_ALLOW_SCHEMA_FALLBACK: {{ .Values.deployment.allowSchemaFallback | quote }}

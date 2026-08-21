@@ -21,6 +21,8 @@ services:
     environment:
       GEOLUX_DATABASE_URL: postgresql://${POSTGRES_USER:-geolux}:${POSTGRES_PASSWORD:-geolux}@postgres:5432/stargate
       GEOLUX_MODE: synthetic
+      GEOLUX_DRY_RUN: "true"
+      GEOLUX_ADMIN_API_KEY: ${GEOLUX_ADMIN_API_KEY:-dev-only-geolux-key}
       GEOLUX_STABILITY_THRESHOLD: "0.7"
       GEOLUX_CORS_ORIGINS: "http://localhost:3001,http://localhost:8091"
     depends_on:
@@ -34,6 +36,7 @@ services:
       - "3001:3001"
     environment:
       GEOLUX_API_URL: http://geolux-api:8091
+      GEOLUX_API_KEY: ${GEOLUX_ADMIN_API_KEY:-dev-only-geolux-key}
     depends_on:
       - geolux-api
 

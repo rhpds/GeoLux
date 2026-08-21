@@ -1,15 +1,12 @@
 """Shared state, configuration, and dependencies for GeoLux routers."""
 
+import hashlib
 import os
 import threading
 import time
-from typing import Optional
 
-from fastapi import Depends, HTTPException
 from slowapi import Limiter
 from slowapi.util import get_remote_address
-
-from db.database import get_db
 
 # ── Configuration ─────────────────────────────────────────────────────
 
@@ -42,33 +39,38 @@ LLM_MODEL = os.environ.get("GEOLUX_LLM_MODEL", "granite-3-2-8b-instruct")
 GAUDI_URL = os.environ.get("GEOLUX_GAUDI_URL", "")
 XEON6_URL = os.environ.get("GEOLUX_XEON6_URL", "")
 
-ADMIN_API_KEY = os.environ.get("GEOLUX_ADMIN_API_KEY", "")
-
 # ── Rate Limiter ──────────────────────────────────────────────────────
 
-limiter = Limiter(key_func=get_remote_address)
-
-# ── Auth ──────────────────────────────────────────────────────────────
-
-
-TRUSTED_PROXY_HOSTS = set(
-    h.strip()
-    for h in os.environ.get("GEOLUX_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1").split(",")
-    if h.strip()
-)
+TRUST_PROXY_AUTH = os.environ.get("GEOLUX_TRUST_PROXY_AUTH", "false").lower() == "true"
+TRUSTED_PROXY_HOSTS = {
+    host.strip()
+    for host in os.environ.get("GEOLUX_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1").split(",")
+    if host.strip()
+}
 
 
-def require_admin(request):
-    import hmac
-    api_key = request.headers.get("X-API-Key", "")
-    if ADMIN_API_KEY and api_key and hmac.compare_digest(api_key, ADMIN_API_KEY):
-        return api_key
-    proxy_user = request.headers.get("X-Forwarded-User", "")
-    if proxy_user:
-        client_host = getattr(getattr(request, "client", None), "host", None)
-        if client_host and client_host in TRUSTED_PROXY_HOSTS:
-            return proxy_user
-    raise HTTPException(status_code=401, detail="Admin access required")
+def _rate_limit_key(request) -> str:
+    """Use a stable identity without exposing credentials in limiter storage."""
+    client_host = getattr(getattr(request, "client", None), "host", None)
+    if TRUST_PROXY_AUTH and client_host in TRUSTED_PROXY_HOSTS:
+        proxy_user = request.headers.get("X-Forwarded-User", "")
+        if proxy_user:
+            digest = hashlib.sha256(proxy_user.encode("utf-8")).hexdigest()[:24]
+            return f"proxy:{digest}"
+
+    credential = request.headers.get("X-API-Key", "")
+    if not credential:
+        authorization = request.headers.get("Authorization", "")
+        if authorization.lower().startswith("bearer "):
+            credential = authorization[7:]
+    if credential:
+        digest = hashlib.sha256(credential.encode("utf-8")).hexdigest()[:24]
+        return f"credential:{digest}"
+
+    return get_remote_address(request)
+
+
+limiter = Limiter(key_func=_rate_limit_key)
 
 
 # ── Shutdown Event ────────────────────────────────────────────────────

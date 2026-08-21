@@ -33,6 +33,11 @@ SSO_ISSUER_URL = os.environ.get("GEOLUX_SSO_ISSUER_URL", "")
 SSO_CLIENT_ID = os.environ.get("GEOLUX_SSO_CLIENT_ID", "geolux")
 SSO_REALM = os.environ.get("GEOLUX_SSO_REALM", "redhat-external")
 TRUST_PROXY_AUTH = os.environ.get("GEOLUX_TRUST_PROXY_AUTH", "false").lower() == "true"
+TRUSTED_PROXY_HOSTS = {
+    host.strip()
+    for host in os.environ.get("GEOLUX_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1").split(",")
+    if host.strip()
+}
 ADMIN_API_KEY = os.environ.get("GEOLUX_ADMIN_API_KEY", "")
 ADMIN_ROLES = os.environ.get("GEOLUX_ADMIN_ROLES", "geolux-admin,platform-admin").split(",")
 
@@ -176,7 +181,8 @@ async def get_current_user(
             )
 
     # 3. OAuth proxy header
-    if TRUST_PROXY_AUTH:
+    client_host = getattr(getattr(request, "client", None), "host", None)
+    if TRUST_PROXY_AUTH and client_host in TRUSTED_PROXY_HOSTS:
         forwarded_user = request.headers.get("X-Forwarded-User", "")
         forwarded_email = request.headers.get("X-Forwarded-Email", "")
         forwarded_groups = request.headers.get("X-Forwarded-Groups", "")
@@ -193,25 +199,22 @@ async def get_current_user(
 
 
 async def verify_api_key(
-    request: Request = None,
     user: Optional[AuthenticatedUser] = Depends(get_current_user),
-) -> Optional[AuthenticatedUser]:
-    """Verify API key or authenticated user — for service-to-service calls."""
-    if user is not None:
-        return user
-    api_key = None
-    if request:
-        api_key = request.headers.get("X-API-Key") or request.headers.get("x-api-key")
-    admin_key = os.environ.get("GEOLUX_ADMIN_API_KEY", "")
-    if api_key and admin_key and hmac.compare_digest(api_key, admin_key):
-        return AuthenticatedUser(username="api-key", display_name="API Key", is_admin=True)
-    if request:
-        forwarded_user = request.headers.get("X-Forwarded-User")
-        if forwarded_user:
-            return AuthenticatedUser(username=forwarded_user, display_name=forwarded_user, is_admin=True)
-    if not admin_key:
-        return AuthenticatedUser(username="anonymous", display_name="Anonymous", is_admin=True)
-    raise HTTPException(status_code=403, detail="Invalid API key")
+) -> AuthenticatedUser:
+    """Require an authenticated OIDC, API-key, or trusted proxy identity.
+
+    Authentication must fail closed.  In particular, the absence of an admin
+    key is not a development-mode bypass, and forwarded identity headers are
+    only considered by ``get_current_user`` when proxy trust is enabled.
+    """
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+def authentication_configured() -> bool:
+    """Return whether at least one authentication mechanism is configured."""
+    return bool(SSO_ENABLED or TRUST_PROXY_AUTH or ADMIN_API_KEY or _API_KEYS)
 
 
 async def require_authenticated(

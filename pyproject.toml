@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "geolux"
 version = "0.1.0"
 description = "Governed agentic inference platform — geometric stability, hypothesis generation, constraint classification, and model predictive control"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.5",
     "pyyaml>=6.0",
@@ -61,5 +61,10 @@ markers = [
 include = ["api*", "engine*", "db*", "events*", "constraints*", "scenarios*"]
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py311"
 line-length = 120
+
+[tool.ruff.lint]
+# Keep the required gate focused on syntax errors and undefined names while
+# the existing style backlog is reduced independently.
+select = ["E9", "F63", "F7", "F82"]

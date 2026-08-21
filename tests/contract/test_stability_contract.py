@@ -39,8 +39,8 @@ class TestStabilityProviderContract:
         assert isinstance(data["stability_threshold"], (int, float))
         assert 0.0 <= data["stability_threshold"] <= 1.0
 
-    def test_threshold_update_requires_auth(self, client):
-        response = client.put("/stability/thresholds", json={"threshold": 0.75})
+    def test_threshold_update_requires_auth(self, unauthenticated_client):
+        response = unauthenticated_client.put("/stability/thresholds", json={"threshold": 0.75})
         assert response.status_code == 401
 
     def test_threshold_update_contract(self, client, admin_headers):

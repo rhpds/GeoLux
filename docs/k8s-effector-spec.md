@@ -30,16 +30,25 @@ Rollback: on execution failure, `k8s_client.apply_state(before_state)` restores 
 
 ### `deploy/helm/geolux-executor-sa/`
 
-Namespace-scoped Role: pods (get/list/delete), deployments (get/list/patch/update/create/scale), services/configmaps/events (get/list). Disabled by default (`executor.enabled: false`).
+Namespace-scoped Role: pods (get/list/delete), deployments
+(get/list/patch/update/scale), and services/configmaps/events (get/list).
+Disabled by default (`executor.enabled: false`). The chart does not create a
+legacy long-lived service-account-token Secret; an executor workload must use
+OpenShift's projected service-account token.
 
 ## Safety Model
 
 1. Executor disabled by default in Helm
-2. Namespace-scoped RBAC (not ClusterRole)
+2. Namespace-scoped RBAC (not ClusterRole), without deployment-create access
 3. Existing gates: dry-run, mode, confidence, stability threshold (now auth-protected)
 4. Kubeconfig validated before every operation
 5. Rollback on failure
 6. MPC auto-planning stays disabled until validated
+
+The standard RHPDS application image intentionally does not contain `oc` and
+does not mount executor credentials. Enabling this separate chart alone does
+not enable mutations; follow the production runbook's executor validation
+requirements.
 
 ## Environment Variables
 
